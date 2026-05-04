@@ -1,0 +1,1221 @@
+"""
+CPU Scheduling Simulator
+========================
+Author  : Malicdem, Jay Em B.
+Section : BSCS 3A
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+from copy import deepcopy
+
+
+# COLORS
+CANVAS_BACK      = "#f0f2f5"   
+CARD_WHITE       = "#ffffff"   
+CARD_OFFWHITE    = "#f6f8fa"   
+HEADER_DARK      = "#03152b"   
+DIVIDER_LINE     = "#d0d7de"   
+ROW_SEPARATOR    = "#e1e4e8"   
+LABEL_INK        = "#1f2328"   
+LABEL_DIM        = "#656d76"   
+HIGHLIGHT_TINT   = "#ddf4ff"   
+BUTTON_DARK      = "#03152b"   
+
+# One color per process (10)
+PRCS_COLORS = [
+    "#4f8ef7", "#f97316", "#22c55e", "#e83e8c", "#a78bfa",
+    "#fb923c", "#f43f5e", "#38bdf8", "#facc15", "#34d399",
+]
+
+# Algorithm list shown in the left panel
+ALGO_LIST = [
+    ("First Come First Serve",    "FCFS"),
+    ("Shortest Job First",        "SJF"),
+    ("Shortest Remaining Time",   "SRT"),
+    ("Priority (Non-Preemptive)", "PR-NP"),
+    ("Priority (Preemptive)",     "PR-P"),
+    ("Round Robin",               "RR"),
+    ("Priority + Round Robin",    "PR-RR"),
+]                                 #short abbreviations inside a card for cool visual B)
+
+# Priority dropdown options
+PRIO_OPTS = [
+    "Lower value = Higher priority",
+    "Higher value = Higher priority",
+]
+
+
+# PROCESS — data container
+
+class Process:
+    """
+    holds all input fields and computed results for one process.
+    input  : pid, arrival, burst, priority
+    output : finish, waiting, turnaround  (filled in after scheduling)
+    """
+    def __init__(self, pid, arrival, burst, priority=0):
+        self.pid       = pid        # P1"
+        self.arrival   = arrival    # time it enters the ready queue
+        self.burst     = burst      # total CPU time needed
+        self.priority  = priority   # scheduling priority
+
+        self.remaining  = burst    # counts down during preemptive runs
+        self.start      = -1       # first time it gets the CPU (-1 = not started)
+        self.finish     = 0        # time it completes
+        self.waiting    = 0        # time spent waiting (computed)
+        self.turnaround = 0        # total time in system (computed)
+
+
+# UTILITY HELPERS 
+
+def compute_times(procs):
+    """
+    figures out how each process has to wait and how long it takes to finish.
+    call this AFTER the scheduler has set p.finish on each process.
+      turnaround = finish - arrival     (total time spent in the system)
+      waiting    = turnaround - burst   (time NOT using the CPU)
+    """
+    for p in procs:
+        p.turnaround = p.finish - p.arrival
+        p.waiting    = p.turnaround - p.burst
+
+
+def pick_color(pid, all_pids): #cool visual B)
+    """
+    return the display color for a process by its index in all_pids.
+    using index keeps colors consistent every time we redraw.
+    """
+    try:
+        return PRCS_COLORS[all_pids.index(pid) % len(PRCS_COLORS)]
+    except ValueError:
+        return "#888888"  
+
+
+def make_lighter(color, amount=35): 
+    """
+    dis is da small highlight stripe on top of Gantt blocks.
+    """
+    h = color.lstrip("#")
+    r = int(h[0:2], 16)
+    g = int(h[2:4], 16)
+    b = int(h[4:6], 16)
+    return "#{:02x}{:02x}{:02x}".format(
+        min(255, r + amount),
+        min(255, g + amount),
+        min(255, b + amount),
+    )
+
+
+def pid_sort_key(p):
+    """
+    sort processes so P1 < P2 < P10 (numeric order, not alphabetical).
+    strips the non-digit prefix and uses the number inside the PID.
+    """
+    digits = "".join(ch for ch in p.pid if ch.isdigit())
+    return int(digits) if digits else float("inf")
+
+
+# SCHEDULING ALGORITHMS
+# Every function returns: (list_of_Process, gantt_blocks)
+#   gantt_blocks — list of (pid, start, end) tuples
+
+def run_fcfs(procs): #INPUT - receives a list of process objects
+    """
+    FIRST COME FIRST SERVE — non-preemptive.
+    whoever arrives first runs first; no interruptions.
+    Steps:
+      1. Sort processes by arrival time.
+      2. For each process in order, run it from start to finish.
+    """
+
+    #Core Logic:
+    ordered = sorted(deepcopy(procs), key=lambda p: (p.arrival, p.pid)) #key function: deepcopy(procs) protects orig process list from being modified during sorting and scheduling
+    gantt = []
+    clock = 0   # current time
+
+    for p in ordered:
+        # If the CPU is free and the next process hasn't arrived yet, skip ahead
+        if clock < p.arrival:
+            clock = p.arrival
+
+        p.start  = clock
+        clock   += p.burst      #Key function: runs without interruption (non-preemptive execution)
+        p.finish = clock
+
+        gantt.append((p.pid, p.start, p.finish)) #Output:each block is (pid, start_time, end_time) for Gantt chart
+
+    compute_times(ordered) #Key function: call at the end to compute waiting and TAT for every process after their finish times are set
+    return ordered, gantt #Output: returns computed processes + gantt blocks
+
+
+def run_sjf(procs): # list of Process objects
+    """
+    SHORTEST JOB FIRST — non-preemptive.
+    when the CPU is free, pick the ready process with the LEAST burst.
+    Once it starts, it runs to completion (no interruption).
+    """
+    pool  = [deepcopy(p) for p in procs]  # key function: isolates working copy from original
+
+    done  = []
+    gantt = []
+    clock = 0
+
+    while pool:
+        #Core logic: Only consider processes that have already arrived
+        ready = [p for p in pool if p.arrival <= clock]
+
+        if not ready:
+            #Core logic: skip clock to next arival
+            clock = min(p.arrival for p in pool)
+            continue
+
+        # Core logic: Pick the process with the shortest burst time
+        best = min(ready, key=lambda p: (p.burst, p.arrival))
+        pool.remove(best)
+
+        best.start  = clock
+        clock      += best.burst #Core logic:non-preemptive — runs fully without interruption
+        best.finish = clock
+        gantt.append((best.pid, best.start, best.finish))
+        done.append(best)
+
+    compute_times(done) # key function: computes WT and TAT after all finish times are set
+    return done, gantt # OUTPUT: computed processes + Gantt blocks
+
+
+def run_srt(procs): # list of Process objects
+
+    """
+    SHORTEST REMAINING TIME — preemptive version of SJF.
+    every single time unit, pick whichever READY process has the
+    LEAST remaining burst. If a new short process arrives mid-execution,
+    the current process is paused (preempted) immediately.
+    """
+    all_p = [deepcopy(p) for p in procs] # key function: isolates working copy from original
+    total = len(all_p)
+    done  = 0         # count of completed processes
+    clock = 0
+    gantt = []
+
+    while done < total:
+        ready = [p for p in all_p if p.arrival <= clock and p.remaining > 0]  # core logic: only arrived, unfinished processes
+
+        if not ready:
+            clock += 1    # core logic: CPU idle, advance one tick
+            continue
+        best = min(ready, key=lambda p: (p.remaining, p.arrival))  # core logic: pick least remaining time each tick
+
+
+        # If the same process runs back-to-back, extend the existing Gantt block
+        # instead of starting a new one (avoids hundreds of tiny 1-unit entries)
+        if gantt and gantt[-1][0] == best.pid:
+            gantt[-1] = (gantt[-1][0], gantt[-1][1], clock + 1) # core logic: merge consecutive same-process ticks
+        else:
+            gantt.append((best.pid, clock, clock + 1))
+
+        if best.start == -1:
+            best.start = clock
+
+        best.remaining -= 1   # core logic: simulate one time unit of execution
+        clock += 1
+
+        if best.remaining == 0:
+            best.finish = clock
+            done += 1
+
+    compute_times(all_p) # key function: computes WT and TAT after all finish times are set
+    return all_p, gantt  # OUTPUT: computed processes + Gantt blocks
+
+
+def run_rr(procs, quantum):  # list of Process objects + time slice size
+    """
+    ROUND ROBIN — preemptive, time-sliced.
+    each process gets at most `quantum` time units per turn.
+    After the slice, it goes to the BACK of the ready queue (unless done).
+    New arrivals join the queue right after the current slice ends.
+    """
+    all_p = sorted([deepcopy(p) for p in procs], key=lambda p: p.arrival) # key function: sort by arrival for admission order
+    total = len(all_p)
+    queue = []    # ready queue
+    gantt = []
+    clock = 0
+    done  = 0
+    idx   = 0     # pointer: next process to admit from all_p
+
+    while idx < total and all_p[idx].arrival <= clock:
+        queue.append(all_p[idx])   # core logic: admit all processes already here at time 0
+        idx += 1
+
+    while done < total:
+        if not queue:
+            clock = all_p[idx].arrival  # core logic: CPU idle, jump to next arrival
+            while idx < total and all_p[idx].arrival <= clock:
+                queue.append(all_p[idx])
+                idx += 1
+
+        proc = queue.pop(0)   # core logic: take front of queue (FIFO within slice)
+
+        if proc.start == -1:
+            proc.start = clock
+
+        run_time       = min(quantum, proc.remaining)  # core logic: run for quantum or whatever remains
+        gantt.append((proc.pid, clock, clock + run_time))
+        clock          += run_time
+        proc.remaining -= run_time
+
+        while idx < total and all_p[idx].arrival <= clock:
+            queue.append(all_p[idx])  # core logic: admit new arrivals after each slice
+            idx += 1
+
+        if proc.remaining == 0:
+            proc.finish = clock
+            done += 1
+        else:
+            queue.append(proc)   # core logic: not done — goes to back of queue
+
+    compute_times(all_p) # key function: computes WT and TAT after all finish times are set
+    return all_p, gantt # OUTPUT: computed processes + Gantt blocks
+
+
+def run_priority(procs, preemptive, lower_is_higher): # list of Process objects + mode flags
+    """
+    PRIORITY SCHEDULING — works in both preemptive and non-preemptive modes.
+    `lower_is_higher=True`  → priority 1 beats priority 5 (smaller = better)
+    `lower_is_higher=False` → priority 5 beats priority 1 (larger = better)
+    Non-preemptive: chosen process runs to completion before re-evaluating.
+    Preemptive    : re-evaluates every tick; a higher-priority arrival
+                    can interrupt the running process immediately.
+    """
+    all_p = [deepcopy(p) for p in procs] # key function: isolates working copy from original
+
+    # sort_val turns a process's priority into a comparable number.
+    # We flip the sign for "higher number = better" so min() still finds the best.
+    if lower_is_higher:
+        sort_val = lambda p: p.priority          # key function: smaller number = better priority
+    else:
+        sort_val = lambda p: -p.priority         # key function: negate so min() still finds the best
+
+    # NON-PREEMPTIVE 
+    if not preemptive:
+        pool  = list(all_p)
+        done  = []
+        gantt = []
+        clock = 0
+
+        while pool:
+            ready = [p for p in pool if p.arrival <= clock]  # core logic: pick highest priority, arrival as tie-break
+            if not ready:
+                clock = min(p.arrival for p in pool)  # core logic: runs fully without interruption
+                continue
+
+            best = min(ready, key=lambda p: (sort_val(p), p.arrival)) 
+            pool.remove(best)
+
+            best.start  = clock
+            clock      += best.burst
+            best.finish = clock
+            gantt.append((best.pid, best.start, best.finish))
+            done.append(best)
+
+        compute_times(done)
+        return done, gantt
+
+    # PREEMPTIVE 
+    total = len(all_p)
+    done  = 0
+    clock = 0
+    gantt = []
+
+    while done < total:
+        ready = [p for p in all_p if p.arrival <= clock and p.remaining > 0]
+        if not ready:
+            clock += 1
+            continue
+
+        best = min(ready, key=lambda p: (sort_val(p), p.arrival)) # core logic: re-evaluate highest priority every tick
+
+        if gantt and gantt[-1][0] == best.pid:
+            gantt[-1] = (gantt[-1][0], gantt[-1][1], clock + 1)
+        else:
+            gantt.append((best.pid, clock, clock + 1)) # core logic: merge consecutive same-process ticks
+ 
+        if best.start == -1:
+            best.start = clock
+
+        best.remaining -= 1 # core logic: simulate one time unit
+        clock += 1
+
+        if best.remaining == 0:
+            best.finish = clock
+            done += 1
+
+    compute_times(all_p)    # key function: computes WT and TAT after all finish times are set
+    return all_p, gantt     # OUTPUT: computed processes + Gantt blocks
+
+
+def run_priority_rr(procs, quantum, lower_is_higher): # list of Process objects + quantum + priority mode
+    """
+    PRIORITY + ROUND ROBIN — a two-level strategy.
+    Outer level : Priority — higher-priority groups are served first.
+    Inner level : Round Robin — within each priority group, processes
+                  take turns with a fixed quantum.
+    A lower-priority group only gets CPU time when ALL processes in
+    higher-priority groups are either done or haven't arrived yet.
+    """
+    all_p = [deepcopy(p) for p in procs]  # key function: isolates working copy from original
+
+    levels = sorted(
+        set(p.priority for p in all_p),
+        reverse=not lower_is_higher   # key function: build priority levels best-first
+    )
+
+    gantt    = []
+    clock    = 0
+    done     = 0
+    finished = set()    # PIDs of completed processes
+
+    while done < len(all_p):
+        # Find the best priority level that has at least one available process
+        active_level = None
+        for lvl in levels: 
+            # core logic: find highest priority level with a ready process
+            has_ready = any(
+                p.priority == lvl and p.pid not in finished and p.arrival <= clock
+                for p in all_p
+            ) 
+            if has_ready:
+                active_level = lvl
+                
+            
+
+        if active_level is None:  
+            waiting = [p for p in all_p if p.pid not in finished]
+            if waiting:
+                clock = min(p.arrival for p in waiting)         # core logic: CPU idle, jump to next arrival
+            continue
+
+        # core logic: get all ready processes at this priority level
+        group = [
+            p for p in all_p
+            if p.priority == active_level
+            and p.pid not in finished
+            and p.arrival <= clock
+        ]
+        proc = group[0]     # core logic: FIFO within the priority group
+
+        if proc.start == -1:
+            proc.start = clock
+
+        run_time       = min(quantum, proc.remaining)       # core logic: run for quantum or whatever remains
+        gantt.append((proc.pid, clock, clock + run_time))
+        clock += run_time
+        proc.remaining -= run_time
+
+        if proc.remaining == 0:
+            proc.finish = clock
+            finished.add(proc.pid)
+            done += 1
+        else:
+            proc.arrival = clock   # core logic: nudge arrival to now to push process to back of group
+
+    compute_times(all_p)   # key function: computes WT and TAT after all finish times are set
+    return all_p, gantt  # OUTPUT: computed processes + Gantt blocks
+
+
+# Algorithm row cool visual 
+class AlgoRow(tk.Frame):
+    def __init__(self, parent, label, badge, var, value, on_pick):
+        super().__init__(parent, bg=CARD_WHITE, cursor="hand2")
+        self.columnconfigure(0, weight=1)
+        self.var   = var      
+        self.value = value    
+        self.cmd   = on_pick  
+
+        # Full name label
+        self.name_lbl = tk.Label(
+            self, text=label, bg=CARD_WHITE, fg=LABEL_INK,
+            font=("Segoe UI", 12), cursor="hand2", anchor="w",
+        )
+        self.name_lbl.grid(row=0, column=0, sticky="ew", padx=(10, 2))
+        self.name_lbl.bind("<Button-1>", lambda _: self.select())
+
+        # Short code badge on the right, e.g. "FCFS"
+        self.badge_lbl = tk.Label(
+            self, text=badge,
+            bg=HIGHLIGHT_TINT, fg=LABEL_INK,
+            font=("Segoe UI", 10, "bold"), padx=4, pady=1,
+        )
+        self.badge_lbl.grid(row=0, column=1, padx=(2, 8))
+
+        # Whenever the var changes, refresh this row's appearance
+        var.trace_add("write", self.refresh)
+        self.refresh()
+
+    def select(self):
+        """User clicked this row — update the shared variable and notify the app."""
+        self.var.set(self.value)
+        if self.cmd:
+            self.cmd()
+
+    def refresh(self, *_):
+        """Highlight or un-highlight this row based on whether it's selected."""
+        is_active = self.var.get() == self.value
+        bg = HIGHLIGHT_TINT if is_active else CARD_WHITE
+        fg = LABEL_INK
+
+        self.configure(bg=bg)
+        self.name_lbl.configure(
+            bg=bg, fg=fg,
+            font=("Segoe UI", 12, "bold" if is_active else "normal")
+        )
+        self.badge_lbl.configure(
+            bg=HEADER_DARK  if is_active else HIGHLIGHT_TINT,
+            fg=CARD_WHITE   if is_active else LABEL_INK,
+        )
+
+
+# MAIN APPLICATION WINDOW
+
+class SchedulerApp(tk.Tk):
+    """
+    Root window. Layout:
+      Row 0 — Algorithm | Configuration | Process Input (three equal columns)
+      Row 1 — Process Summary (results table)
+      Row 2 — Gantt Chart
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.geometry("1380x780")
+        self.minsize(1100, 780)
+        self.state("zoomed")
+        self.configure(bg=CANVAS_BACK)
+
+        # Shared config variables read by multiple panels
+        self.algo_var    = tk.StringVar(value="FCFS")
+        self.quantum_var = tk.IntVar(value=2)
+        self.prio_var    = tk.StringVar(value=PRIO_OPTS[0])
+
+        self.proc_rows   = []   # list of dicts — one per process row
+        self.proc_frames = []   # list of tk.Frame — matches proc_rows by index
+
+        # Stored after each simulation run (needed for consistent Gantt colors)
+        self.last_pids = []
+
+        self._setup_styles()
+        self._build_header()
+        self._build_main_area()
+        self._build_row0()
+        self._build_row1()
+        self._build_row2()
+
+        # Seed the table with 3 default process rows on startup
+        for _ in range(3):
+            self._add_row()
+
+
+    # TTK STYLES — Treeview and Combobox can't be styled with tk directly
+
+
+    def _setup_styles(self):
+        s = ttk.Style(self)
+        s.theme_use("clam")
+
+        # Style for the results table
+        s.configure("App.Treeview",
+                    background=CARD_WHITE, foreground=LABEL_INK,
+                    fieldbackground=CARD_WHITE, rowheight=28,
+                    font=("Segoe UI", 13), borderwidth=0)
+        s.configure("App.Treeview.Heading",
+                    background=HEADER_DARK, foreground="#ffffff",
+                    font=("Segoe UI", 12, "bold"), relief="flat")
+        s.map("App.Treeview",
+              background=[("selected", HIGHLIGHT_TINT)],
+              foreground=[("selected", LABEL_INK)])
+
+        # Style for the priority dropdown
+        s.configure("App.TCombobox",
+                    fieldbackground=CARD_OFFWHITE, background=CARD_OFFWHITE,
+                    foreground=LABEL_INK, selectbackground=CARD_OFFWHITE,
+                    selectforeground=LABEL_INK, arrowcolor=LABEL_DIM)
+        s.map("App.TCombobox",
+              fieldbackground=[("readonly", CARD_OFFWHITE)],
+              foreground=[("readonly", LABEL_INK)])
+
+
+    # HEADER 
+
+
+    def _build_header(self):
+        bar = tk.Frame(self, bg=CARD_WHITE, height=46)
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
+
+        # Right side
+        right = tk.Frame(bar, bg=CARD_WHITE)
+        right.pack(side="right", padx=16)
+
+        # Circular avatar
+        av = tk.Canvas(right, width=30, height=30,
+                       bg=CARD_WHITE, highlightthickness=0)
+        av.pack(side="left", padx=(0, 8))
+        av.create_oval(2, 2, 28, 28, fill=HEADER_DARK, outline="")
+        av.create_text(15, 15, text="👤", font=("Segoe UI", 13), fill="#ffffff")
+
+        # Name and section 
+        info = tk.Frame(right, bg=CARD_WHITE)
+        info.pack(side="left")
+        tk.Label(info, text="Malicdem, Jay Em B.",
+                 bg=CARD_WHITE, fg=LABEL_INK,
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        tk.Label(info, text="BSCS 3A",
+                 bg=CARD_WHITE, fg=LABEL_DIM,
+                 font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Frame(self, bg=DIVIDER_LINE, height=1).pack(fill="x")
+
+
+    # SCROLLABLE MAIN AREA — wraps all three rows
+
+
+    def _build_main_area(self):
+        """Put everything inside a canvas so the whole page can scroll vertically."""
+        self.main_cv  = tk.Canvas(self, bg=CANVAS_BACK, highlightthickness=0)
+        self.main_vsc = tk.Scrollbar(self, orient="vertical",
+                                     command=self.main_cv.yview)
+        self.main_cv.configure(yscrollcommand=self.main_vsc.set)
+        self.main_vsc.pack(side="right", fill="y")
+        self.main_cv.pack(side="left", fill="both", expand=True)
+
+        # This inner frame holds all the actual content
+        self.main_frame = tk.Frame(self.main_cv, bg=CANVAS_BACK)
+        self.main_win   = self.main_cv.create_window(
+            (0, 0), window=self.main_frame, anchor="nw")
+
+        # Keep the scroll region and window width in sync
+        self.main_frame.bind("<Configure>",
+            lambda e: self.main_cv.configure(
+                scrollregion=self.main_cv.bbox("all")))
+        self.main_cv.bind("<Configure>",
+            lambda e: self.main_cv.itemconfig(self.main_win, width=e.width))
+
+        # Mouse-wheel scrolling — skip if the user is over the inner table
+        self.bind_all("<MouseWheel>", self._on_scroll)
+        self.bind_all("<Button-4>",   self._on_scroll)
+        self.bind_all("<Button-5>",   self._on_scroll)
+
+    # =======================================================
+    # ROW 0 — three equal panels
+    # =======================================================
+
+    def _build_row0(self):
+        row = tk.Frame(self.main_frame, bg=CANVAS_BACK)
+        row.pack(fill="x", padx=10, pady=(8, 4))
+        row.columnconfigure(0, weight=1)
+        row.columnconfigure(1, weight=1)
+        row.columnconfigure(2, weight=1)
+        self._build_algo_panel(row)
+        self._build_config_panel(row)
+        self._build_input_panel(row)
+
+    # --- Panel A: Algorithm Selection ----------------------
+
+    def _build_algo_panel(self, parent):
+        card = self._make_card(parent, col=0, rpad=5)
+        self._panel_title(card, "!", "ALGORITHM SELECTION")
+        for name, code in ALGO_LIST:
+            AlgoRow(card, name, code,
+                    self.algo_var, code, self._on_algo_change).pack(fill="x", pady=1)
+        tk.Frame(card, bg=CARD_WHITE, height=4).pack()   # bottom padding
+
+    # --- Panel B: Configuration ----------------------------
+
+    def _build_config_panel(self, parent):
+        card = self._make_card(parent, col=1, lpad=5, rpad=5)
+        self._panel_title(card, "🔧", "CONFIGURATION")
+
+        # Number of processes field + Apply button
+        self._field_label("NUMBER OF PROCESSES", card)
+        self.nproc_var = tk.StringVar(value="5")
+        n_row = tk.Frame(card, bg=CARD_WHITE)
+        n_row.pack(fill="x", padx=10, pady=(0, 2))
+        n_row.columnconfigure(0, weight=1)
+        self._make_entry(n_row, self.nproc_var, CARD_OFFWHITE).grid(
+            row=0, column=0, sticky="ew", ipady=4)
+        tk.Button(n_row, text="Apply",
+                  bg=BUTTON_DARK, fg="#ffffff", activebackground="#0a2540",
+                  relief="flat", font=("Segoe UI", 10, "bold"),
+                  cursor="hand2", padx=8, command=self._apply_count,
+                  ).grid(row=0, column=1, padx=(5, 0), ipady=3)
+
+        # Time quantum — only visible when RR or PR-RR is selected
+        self.quantum_frame = tk.Frame(card, bg=CARD_WHITE)
+        self._field_label("TIME QUANTUM (FOR RR)", self.quantum_frame)
+        self._make_entry(self.quantum_frame, self.quantum_var, CARD_OFFWHITE).pack(
+            fill="x", padx=10, pady=(0, 2), ipady=4)
+
+        # Priority order — only visible for priority-based algorithms
+        self.prio_frame = tk.Frame(card, bg=CARD_WHITE)
+        self._field_label("PRIORITY ORDER", self.prio_frame)
+        ttk.Combobox(self.prio_frame, textvariable=self.prio_var,
+                     values=PRIO_OPTS, state="readonly",
+                     style="App.TCombobox", font=("Segoe UI", 10),
+                     ).pack(fill="x", padx=10, pady=(0, 2), ipady=3)
+
+        tk.Frame(card, bg=CARD_WHITE, height=4).pack()
+        self._on_algo_change()   # set initial visibility
+
+    def _apply_count(self):
+        """
+        Read the 'number of processes' field and add or remove rows to match.
+        Limit: 1 to 10 processes.
+        """
+        try:
+            n = int(self.nproc_var.get())
+        except ValueError:
+            messagebox.showerror("Invalid Input", "Enter a whole number.")
+            return
+        if not 1 <= n <= 10:
+            messagebox.showerror("Invalid Input", "Must be between 1 and 10.")
+            return
+
+        now = len(self.proc_rows)
+        for _ in range(n - now):         # add rows if needed
+            self._add_row()
+        for _ in range(now - n):         # remove rows if needed
+            if len(self.proc_rows) > 1:
+                self._del_row(self.proc_frames[-1], self.proc_rows[-1])
+
+    # --- Panel C: Process Input Table ----------------------
+
+    def _build_input_panel(self, parent):
+        """
+        Process input card — column headers, scrollable row list, Run button.
+        Each row has: PID | Burst | Priority | Arrival | Delete button.
+        """
+        card = self._make_card(parent, col=2, lpad=5)
+        card.rowconfigure(2, weight=1)
+        card.columnconfigure(0, weight=1)
+
+        # Header bar: title + Add + Reset
+        hdr = tk.Frame(card, bg=CARD_WHITE)
+        hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        hdr.columnconfigure(0, weight=1)
+        tk.Label(hdr, text="📋  PROCESS INPUT DATA",
+                 bg=CARD_WHITE, fg=LABEL_INK,
+                 font=("Segoe UI", 12, "bold")).grid(row=0, column=0, sticky="w")
+        for col_i, (txt, fn) in enumerate(
+                [("＋ Add", self._add_row), ("↺ Reset", self._reset_rows)],
+                start=1):
+            tk.Button(hdr, text=txt,
+                      bg=BUTTON_DARK, fg="#ffffff", activebackground="#0a2540",
+                      relief="flat", font=("Segoe UI", 10, "bold"),
+                      cursor="hand2", padx=7, pady=2, command=fn,
+                      ).grid(row=0, column=col_i, padx=(4, 0))
+
+        # Thin line separating header from column labels
+        tk.Frame(card, bg=ROW_SEPARATOR, height=1).grid(
+            row=0, column=0, sticky="ew", pady=(40, 0))
+
+        # Column labels row
+        col_bar = tk.Frame(card, bg=HEADER_DARK)
+        col_bar.grid(row=1, column=0, sticky="ew")
+        for ci, (txt, w) in enumerate([
+            ("Process", 0), ("Burst Time", 1), ("Priority", 1),
+            ("Arrival Time", 1), ("", 0)
+        ]):
+            col_bar.columnconfigure(ci, weight=w)
+            tk.Label(col_bar, text=txt, bg=HEADER_DARK, fg="#ffffff",
+                     font=("Segoe UI", 10, "bold"),
+                     ).grid(row=0, column=ci, sticky="ew", padx=6, pady=5)
+
+        # Inner scrollable area for the actual process rows
+        self.body_cv = tk.Canvas(card, bg=CARD_WHITE, highlightthickness=0)
+        self.body_cv.grid(row=2, column=0, sticky="nsew")
+        inner_vsc = tk.Scrollbar(card, orient="vertical",
+                                 command=self.body_cv.yview)
+        inner_vsc.grid(row=2, column=1, sticky="ns")
+        self.body_cv.configure(yscrollcommand=inner_vsc.set)
+
+        self.tbl = tk.Frame(self.body_cv, bg=CARD_WHITE)
+        self.tbl_win = self.body_cv.create_window(
+            (0, 0), window=self.tbl, anchor="nw")
+        for ci in range(5):
+            self.tbl.columnconfigure(ci, weight=1 if 0 < ci < 4 else 0)
+
+        # Keep inner canvas scroll region and width in sync
+        self.tbl.bind("<Configure>", lambda e: (
+            self.body_cv.configure(scrollregion=self.body_cv.bbox("all")),
+            self.body_cv.itemconfig(self.tbl_win,
+                                    width=self.body_cv.winfo_width()),
+        ))
+        self.body_cv.bind("<Configure>",
+            lambda e: self.body_cv.itemconfig(self.tbl_win, width=e.width))
+
+        # Run Simulation button pinned to the bottom of the card
+        tk.Frame(card, bg=DIVIDER_LINE, height=1).grid(
+            row=3, column=0, columnspan=2, sticky="ew")
+        btn_wrap = tk.Frame(card, bg=CARD_WHITE)
+        btn_wrap.grid(row=4, column=0, columnspan=2,
+                      sticky="ew", padx=10, pady=(6, 10))
+        tk.Button(btn_wrap, text="▶   Run Simulation",
+                  bg=BUTTON_DARK, fg="#ffffff", activebackground="#0a2540",
+                  relief="flat", font=("Segoe UI", 10, "bold"),
+                  cursor="hand2", pady=8, command=self._run,
+                  ).pack(fill="x")
+
+    def _add_row(self, bt="1", pri="0", at="0"):
+        """
+        Append one editable process row to the input table.
+        Each field is a StringVar so we can easily read it later.
+        Max 10 processes allowed.
+        """
+        #validation
+        if len(self.proc_rows) >= 10:
+            messagebox.showwarning("Limit Reached", "Maximum 10 processes allowed.")
+            return
+
+        i     = len(self.proc_rows)
+        color = PRCS_COLORS[i % len(PRCS_COLORS)]   # dot color for this row
+        bg    = CARD_WHITE if i % 2 == 0 else CARD_OFFWHITE  # alternating row background
+
+        # All four editable values stored as StringVars
+        vs = {
+            "pid":      tk.StringVar(value=f"P{i + 1}"),
+            "burst":    tk.StringVar(value=bt),
+            "priority": tk.StringVar(value=pri),
+            "arrival":  tk.StringVar(value=at),
+        }
+        self.proc_rows.append(vs)
+
+        row = tk.Frame(self.tbl, bg=bg)
+        row.pack(fill="x")
+        row.columnconfigure(0, weight=0, minsize=58)
+        for ci in range(1, 4):
+            row.columnconfigure(ci, weight=1)
+        row.columnconfigure(4, weight=0)
+        self.proc_frames.append(row)
+
+        # PID cell: colored dot + editable PID entry
+        pid_cell = tk.Frame(row, bg=bg)
+        pid_cell.grid(row=0, column=0, sticky="ew", padx=(6, 2), pady=3)
+        tk.Label(pid_cell, text="●", fg=color, bg=bg,
+                 font=("Segoe UI", 10)).pack(side="left", padx=(0, 3))
+        self._make_entry(pid_cell, vs["pid"], bg, width=4).pack(
+            side="left", fill="x", expand=True)
+
+        # Burst, Priority, Arrival entry fields
+        for col_i, key in [(1, "burst"), (2, "priority"), (3, "arrival")]:
+            self._make_entry(row, vs[key], bg, width=5).grid(
+                row=0, column=col_i, sticky="ew", padx=4, pady=3, ipady=2)
+
+        # Delete (✕) button for this row
+        tk.Button(row, text="✕",
+                  bg=bg, fg=LABEL_DIM, relief="flat",
+                  font=("Segoe UI", 10), cursor="hand2",
+                  activebackground=bg,
+                  command=lambda r=row, v=vs: self._del_row(r, v),
+                  ).grid(row=0, column=4, padx=(2, 6), pady=3)
+
+    def _del_row(self, frame, vs):
+        """
+        Remove a process row from the table.
+        At least 1 row must remain at all times.
+        """
+        if len(self.proc_rows) <= 1:
+            messagebox.showwarning("Cannot Delete",
+                                   "At least 1 process is required.")
+            return
+        self.proc_rows.remove(vs)
+        self.proc_frames.remove(frame)
+        frame.destroy()
+        self.nproc_var.set(str(len(self.proc_rows)))
+
+    def _reset_rows(self):
+        """Remove all rows and restore the default 3 empty rows."""
+        for f in self.proc_frames:
+            f.destroy()
+        self.proc_rows.clear()
+        self.proc_frames.clear()
+        for _ in range(3):
+            self._add_row()
+        self.nproc_var.set("3")
+
+    # =======================================================
+    # ROW 1 — Results table
+    # =======================================================
+
+    def _build_row1(self):
+        """
+        A full-width card showing the computed results for each process
+        (Burst, Priority, Arrival, Waiting Time, Turnaround Time).
+        Rows are always displayed in PID order (P1, P2, P3 ...).
+        """
+        row = tk.Frame(self.main_frame, bg=CANVAS_BACK)
+        row.pack(fill="both", expand=True, padx=10, pady=(0, 4))
+        row.columnconfigure(0, weight=1)
+        row.rowconfigure(0, weight=1)
+
+        card = self._make_card_full(row)
+        card.rowconfigure(1, weight=1)
+        card.columnconfigure(0, weight=1)
+
+        # Panel title
+        shdr = tk.Frame(card, bg=CARD_WHITE)
+        shdr.grid(row=0, column=0, columnspan=2,
+                  sticky="ew", padx=12, pady=(10, 4))
+        tk.Label(shdr, text="📋  PROCESS SUMMARY",
+                 bg=CARD_WHITE, fg=LABEL_INK,
+                 font=("Segoe UI", 12, "bold")).grid(row=0, column=0, sticky="w")
+        tk.Frame(card, bg=ROW_SEPARATOR, height=1).grid(
+            row=0, column=0, columnspan=2, sticky="ew", pady=(46, 0))
+
+        # Results Treeview with all computed columns
+        cols = ("process", "bt", "priority", "at", "wt", "tat")
+        self.result_tree = ttk.Treeview(card, columns=cols,
+                                        show="headings", style="App.Treeview")
+        for col, label, width in [
+            ("process",  "PROCESS",         70),
+            ("bt",       "BURST TIME",      80),
+            ("priority", "PRIORITY",        70),
+            ("at",       "ARRIVAL TIME",    85),
+            ("wt",       "WAITING TIME",    85),
+            ("tat",      "TURNAROUND TIME", 110),
+        ]:
+            self.result_tree.heading(col, text=label)
+            self.result_tree.column(col, width=width, anchor="center", stretch=True)
+        self.result_tree.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 8))
+
+        vsb = ttk.Scrollbar(card, orient="vertical",
+                            command=self.result_tree.yview)
+        vsb.grid(row=1, column=1, sticky="ns", pady=(0, 8))
+        self.result_tree.configure(yscrollcommand=vsb.set)
+
+        # Footer bar — shows averages after a simulation
+        footer = tk.Frame(card, bg=HEADER_DARK)
+        footer.grid(row=2, column=0, columnspan=2,
+                    sticky="ew", padx=6, pady=(0, 8))
+        self.avg_wt_lbl = tk.Label(
+            footer, text="", bg=HEADER_DARK, fg="#4f8ef7",
+            font=("Segoe UI", 10, "bold"))
+        self.avg_wt_lbl.pack(side="left", padx=12, pady=5)
+        self.avg_tat_lbl = tk.Label(
+            footer, text="", bg=HEADER_DARK, fg="#f97316",
+            font=("Segoe UI", 10, "bold"))
+        self.avg_tat_lbl.pack(side="left", padx=8)
+
+    # =======================================================
+    # ROW 2 — Gantt Chart
+    # =======================================================
+
+    def _build_row2(self):
+        """
+        Full-width card with a horizontally scrollable canvas.
+        Each process gets a colored block labeled with its PID and time range.
+        Time tick values are drawn below the blocks.
+        """
+        row = tk.Frame(self.main_frame, bg=CANVAS_BACK)
+        row.pack(fill="x", padx=10, pady=(0, 8))
+        row.columnconfigure(0, weight=1)
+
+        gc = self._make_card_full(row)
+        gc.rowconfigure(2, weight=1)
+        gc.columnconfigure(0, weight=1)
+
+        # Gantt panel title
+        gtop = tk.Frame(gc, bg=CARD_WHITE)
+        gtop.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        gtop.columnconfigure(0, weight=1)
+        tk.Label(gtop, text="📊  GANTT CHART",
+                 bg=CARD_WHITE, fg=LABEL_INK,
+                 font=("Segoe UI", 12, "bold")).grid(row=0, column=0, sticky="w")
+
+        tk.Frame(gc, bg=ROW_SEPARATOR, height=1).grid(
+            row=1, column=0, sticky="ew", padx=8, pady=(0, 2))
+
+        # Scrollable canvas wrapper
+        wrap = tk.Frame(gc, bg=CARD_WHITE)
+        wrap.grid(row=2, column=0, sticky="ew", padx=10, pady=(4, 8))
+        wrap.columnconfigure(0, weight=1)
+
+        self.gantt_cv = tk.Canvas(wrap, bg=CARD_OFFWHITE,
+                                  height=112, highlightthickness=0)
+        self.gantt_cv.grid(row=0, column=0, sticky="ew")
+
+        hsc = tk.Scrollbar(wrap, orient="horizontal",
+                           command=self.gantt_cv.xview,
+                           bg=DIVIDER_LINE, troughcolor=CARD_OFFWHITE)
+        hsc.grid(row=1, column=0, sticky="ew")
+        self.gantt_cv.configure(xscrollcommand=hsc.set)
+
+        # Placeholder until the user runs a simulation
+        self.gantt_cv.create_text(
+            20, 50,
+            text="Run a simulation to see the Gantt chart.",
+            fill=LABEL_DIM, font=("Segoe UI", 10), anchor="w")
+
+    # =======================================================
+    # SHARED WIDGET BUILDERS
+    # =======================================================
+
+    def _make_card(self, parent, col, lpad=0, rpad=0):
+        """White bordered card placed in a specific grid column."""
+        f = tk.Frame(parent, bg=CARD_WHITE,
+                     highlightthickness=1, highlightbackground=DIVIDER_LINE)
+        f.grid(row=0, column=col, sticky="nsew", padx=(lpad, rpad))
+        return f
+
+    def _make_card_full(self, parent):
+        """Card that spans the full width of its parent."""
+        f = tk.Frame(parent, bg=CARD_WHITE,
+                     highlightthickness=1, highlightbackground=DIVIDER_LINE)
+        f.grid(row=0, column=0, sticky="nsew")
+        return f
+
+    def _panel_title(self, card, icon, title):
+        """Bold title with icon and a separator line underneath."""
+        hdr = tk.Frame(card, bg=CARD_WHITE)
+        hdr.pack(fill="x", padx=10, pady=(8, 4))
+        tk.Label(hdr, text=f"{icon}  {title}",
+                 bg=CARD_WHITE, fg=LABEL_INK,
+                 font=("Segoe UI", 12, "bold")).pack(side="left")
+        tk.Frame(card, bg=ROW_SEPARATOR, height=1).pack(fill="x", padx=8, pady=(0, 4))
+
+    def _field_label(self, text, parent):
+        """Small uppercase label placed above an input field."""
+        tk.Label(parent, text=text, bg=CARD_WHITE, fg=LABEL_DIM,
+                 font=("Segoe UI", 10, "bold")).pack(
+            anchor="w", padx=10, pady=(8, 2))
+
+    def _make_entry(self, parent, var, bg, width=0):
+        """Flat text entry widget with a visible focus border."""
+        opts = dict(
+            textvariable=var, bg=bg, fg=LABEL_INK,
+            insertbackground=LABEL_INK, relief="flat",
+            font=("Segoe UI", 12), highlightthickness=1,
+            highlightbackground=DIVIDER_LINE, highlightcolor=LABEL_INK,
+        )
+        if width:
+            opts["width"] = width
+        return tk.Entry(parent, **opts)
+
+    # =======================================================
+    # EVENT HANDLERS
+    # =======================================================
+
+    def _on_algo_change(self):
+        """
+        Show or hide the Time Quantum and Priority Order fields
+        depending on which algorithm is currently selected.
+        """
+        algo     = self.algo_var.get()
+        need_q   = algo in ("RR", "PR-RR")          # quantum only for RR variants
+        need_pri = algo in ("PR-NP", "PR-P", "PR-RR")  # priority for priority variants
+
+        if hasattr(self, "quantum_frame"):
+            if need_q:
+                self.quantum_frame.pack(fill="x")
+            else:
+                self.quantum_frame.pack_forget()
+
+        if hasattr(self, "prio_frame"):
+            if need_pri:
+                self.prio_frame.pack(fill="x")
+            else:
+                self.prio_frame.pack_forget()
+
+    def _on_scroll(self, event):
+        """
+        Route mouse-wheel events to the main canvas.
+        If the user is scrolling inside the inner process table, do nothing
+        (that canvas handles its own scrolling).
+        """
+        widget = event.widget
+        while widget:
+            if widget is getattr(self, "body_cv", None):
+                return   # let the inner canvas handle it
+            widget = getattr(widget, "master", None)
+
+        delta = (-1 if event.num == 4 else
+                  1 if event.num == 5 else
+                  int(-1 * (event.delta / 120)))
+        self.main_cv.yview_scroll(delta, "units")
+
+    # =======================================================
+    # SIMULATION — parse → run → display
+    # =======================================================
+
+    def _run(self):
+        """
+        Main entry point when the user clicks Run Simulation.
+          1. Parse the process table → list of Process objects
+          2. Dispatch to the correct algorithm function
+          3. Render the results table and Gantt chart
+        """
+        try:
+            processes = self._parse_table()
+        except ValueError as err:
+            messagebox.showerror("Input Error", str(err))
+            return
+
+        algo     = self.algo_var.get()
+        quantum  = self.quantum_var.get()
+        low_wins = self.prio_var.get() == PRIO_OPTS[0]   # True = lower number = better
+
+        # Map algorithm codes to the functions defined above
+        dispatch = {
+            "FCFS":  lambda: run_fcfs(processes),
+            "SJF":   lambda: run_sjf(processes),
+            "SRT":   lambda: run_srt(processes),
+            "RR":    lambda: run_rr(processes, quantum),
+            "PR-NP": lambda: run_priority(processes, False, low_wins),
+            "PR-P":  lambda: run_priority(processes, True,  low_wins),
+            "PR-RR": lambda: run_priority_rr(processes, quantum, low_wins),
+        }
+
+        if algo not in dispatch:
+            messagebox.showerror("Error", f"Unknown algorithm: {algo}")
+            return
+
+        try:
+            result, gantt = dispatch[algo]()
+        except Exception as err:
+            messagebox.showerror("Simulation Error", str(err))
+            return
+
+        # Save PID order so Gantt colors stay consistent across re-renders
+        self.last_pids = [p.pid for p in processes]
+
+        self._show_results(result)
+        self._draw_gantt(gantt)
+
+    def _parse_table(self):
+        """
+        Read and validate every row in the process input table.
+
+        Input  : self.proc_rows (list of StringVar dicts)
+        Output : list of Process objects ready for the algorithm
+        Raises : ValueError with a descriptive message for any bad input
+        """
+        result = []
+        for i, row in enumerate(self.proc_rows):
+            pid = row["pid"].get().strip()
+            if not pid:
+                raise ValueError(f"Row {i+1}: PID cannot be empty.")
+            try:
+                at = int(row["arrival"].get())
+                bt = int(row["burst"].get())
+            except ValueError:
+                raise ValueError(
+                    f"Row {i+1} ({pid}): Arrival and Burst must be whole numbers.")
+            if at < 0:
+                raise ValueError(
+                    f"Row {i+1} ({pid}): Arrival time cannot be negative.")
+            if bt < 1:
+                raise ValueError(
+                    f"Row {i+1} ({pid}): Burst time must be at least 1.")
+            try:
+                pri = int(row["priority"].get())
+            except ValueError:
+                raise ValueError(
+                    f"Row {i+1} ({pid}): Priority must be a whole number.")
+            result.append(Process(pid, at, bt, pri))
+        return result
+
+    # =======================================================
+    # RENDER — fill the table and draw the chart
+    # =======================================================
+
+    def _show_results(self, result):
+        """
+        Populate the Process Summary table with computed metrics.
+        Rows are displayed in PID order (P1, P2 ... P10).
+        Also updates the averages footer bar.
+
+        Output columns: Process | Burst | Priority | Arrival | WT | TAT
+        """
+        self.result_tree.delete(*self.result_tree.get_children())
+
+        # Sort by PID number so P1 always appears before P2, P10, etc.
+        for i, p in enumerate(sorted(result, key=pid_sort_key)):
+            tag = "even" if i % 2 == 0 else "odd"
+            self.result_tree.insert("", "end", tags=(tag,),
+                                    values=(p.pid, p.burst, p.priority,
+                                            p.arrival, p.waiting, p.turnaround))
+
+        self.result_tree.tag_configure("even", background=CARD_WHITE)
+        self.result_tree.tag_configure("odd",  background=CARD_OFFWHITE)
+
+        # Compute and display averages in the footer
+        n       = len(result)
+        avg_wt  = sum(p.waiting    for p in result) / n
+        avg_tat = sum(p.turnaround for p in result) / n
+        self.avg_wt_lbl.configure(text=f"Avg Waiting Time: {avg_wt:.2f} ms")
+        self.avg_tat_lbl.configure(text=f"Avg Turnaround Time: {avg_tat:.2f} ms")
+
+    def _draw_gantt(self, gantt):
+        """
+        Draw the Gantt chart on the canvas.
+
+        Each entry in `gantt` is (pid, start, end).
+        For every entry:
+          - Draw a colored rectangle (the time block)
+          - Draw a lighter highlight stripe at the top (decorative)
+          - Draw centered text with PID and time range
+          - Draw a tick label below the block for the start time
+        After all blocks, draw the final end-time tick.
+        """
+        cv = self.gantt_cv
+        cv.configure(bg=CARD_OFFWHITE)
+        cv.delete("all")   # clear previous chart
+
+        if not gantt:
+            cv.create_text(20, 50,
+                           text="No data — run a simulation first.",
+                           fill=LABEL_DIM, font=("Segoe UI", 10), anchor="w")
+            return
+
+        BLOCK_H = 52    # height of each colored block in pixels
+        Y_TOP   = 8     # top edge of blocks
+        Y_BOT   = Y_TOP + BLOCK_H
+        Y_TICKS = Y_BOT + 14    # y position for the time tick labels
+        PX_UNIT = 54    # how many pixels represent 1 unit of time
+        MIN_W   = 66    # minimum block width so labels always fit
+
+        x = 52   # starting x (left margin)
+
+        for pid, start, end in gantt:
+            width = max(MIN_W, (end - start) * PX_UNIT)
+            color = pick_color(pid, self.last_pids)
+
+            # Main colored rectangle for this time slice
+            cv.create_rectangle(x, Y_TOP, x + width, Y_BOT,
+                                 fill=color, outline="", width=0)
+
+            # Small highlight stripe at the top edge of the block
+            cv.create_rectangle(x + 2, Y_TOP + 2, x + width - 2, Y_TOP + 8,
+                                 fill=make_lighter(color, 35), outline="", width=0)
+
+            # PID label + time range centered in the block
+            cv.create_text(x + width // 2, Y_TOP + BLOCK_H // 2,
+                           text=f"{pid}\n({start}–{end})",
+                           fill="#ffffff", font=("Segoe UI", 9, "bold"),
+                           justify="center")
+
+            # Start time tick below the block
+            cv.create_text(x, Y_TICKS, text=str(start),
+                           fill="#03152b", font=("Segoe UI", 10, "bold"),
+                           anchor="n")
+            x += width
+
+        # Final end-time tick after the last block
+        cv.create_text(x, Y_TICKS, text=str(gantt[-1][2]),
+                       fill="#03152b", font=("Segoe UI", 10, "bold"),
+                       anchor="n")
+
+        # Set the horizontal scroll region so the chart is scrollable
+        cv.configure(scrollregion=(0, 0, x + 40, Y_TICKS + 16))
+
+if __name__ == "__main__":
+    app = SchedulerApp()
+    app.mainloop()
